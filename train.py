@@ -1,49 +1,92 @@
+import argparse
+import json
+import socket
+import time
+
+import numpy as np
 import torch
 from torch import nn
-import numpy as np
-from sklearn import datasets, model_selection
+from torch.nn.utils import parameters_to_vector
 
-class LogRegression(nn.Module):
-  def __init__(self, size):
-    super().__init__()
-    self.w = nn.Parameter(torch.ones((size, )))
-    self.b = nn.Parameter(torch.ones(1))
+from comm import MODES, Communicator
+from model import LogRegression
 
-  def forward(self, x):
-    x = self.w @ x + self.b
-    x = torch.sigmoid(x)
-    return x
-  def predict(self, x):
-    return self.forward(x) >= 0.5
 
-D = 4
-X, Y = datasets.make_classification(n_samples=1000, n_features= D, n_classes=2)
-X_train, X_test, Y_train, Y_test = model_selection.train_test_split(X, Y, test_size=0.2, random_state=42)
+def parse_args():
+  parser = argparse.ArgumentParser()
+  parser.add_argument("--mode", choices=MODES, required=True)
+  parser.add_argument("--epochs", type=int, required=True)
+  parser.add_argument("--lr", type=float, required=True)
+  parser.add_argument("--train-prefix", required=True, help="worker r reads <prefix>_<r>.npz")
+  parser.add_argument("--model-output", required=True)
+  parser.add_argument("--metrics-output", help="optional JSON file with timings of every worker")
+  return parser.parse_args()
 
-num_epochs = 50
 
-model = LogRegression(D)
-lr = 0.01
+def load_data(path):
+  with np.load(path) as data:
+    X = torch.from_numpy(data["X"].astype(np.float32, copy=False))
+    y = torch.from_numpy(data["y"].astype(np.float32))
+  return X, y
 
-# Note: Make sure 'data' is defined containing your training samples
-for x, y in zip(X_train, Y_train):
 
-  model.zero_grad()
-  x = torch.tensor(x, dtype=torch.float32)
-  y = torch.tensor(y, dtype=torch.float32)
-  out = model(x)
-  loss = nn.functional.binary_cross_entropy(out, y.unsqueeze(0))
-  loss.backward()
+def train(model, X, y, epochs, lr, comm):
+  """Full-batch gradient descent. Returns per-epoch times and local losses."""
+  metrics = {"compute_s": [], "communication_s": [], "local_loss": []}
 
-  with torch.no_grad():
-    model.w -= lr * model.w.grad
-    model.b -= lr * model.b.grad
+  for _ in range(epochs):
+    epoch_start = time.perf_counter()
 
-mistakes = 0
-for x, y in zip(X_test, Y_test):
-  x = torch.tensor(x, dtype=torch.float32)
-  y = torch.tensor(y, dtype=torch.float32)
-  out = model.predict(x)
-  mistakes += out != y
+    model.zero_grad()
+    loss = nn.functional.binary_cross_entropy_with_logits(model(X), y)
+    loss.backward()
+    grad = parameters_to_vector([model.w.grad, model.b.grad])
 
-print(1 - mistakes / len(X_test))
+    # Includes waiting for slower workers.
+    comm_start = time.perf_counter()
+    comm.average_(grad)
+    comm_time = time.perf_counter() - comm_start
+
+    with torch.no_grad():
+      model.w -= lr * grad[:-1]
+      model.b -= lr * grad[-1]
+
+    metrics["compute_s"].append(time.perf_counter() - epoch_start - comm_time)
+    metrics["communication_s"].append(comm_time)
+    metrics["local_loss"].append(loss.item())
+
+  return metrics
+
+
+def main():
+  args = parse_args()
+
+  setup_start = time.perf_counter()
+  with Communicator(args.mode) as comm:
+    setup_time = time.perf_counter() - setup_start
+
+    X, y = load_data(f"{args.train_prefix}_{comm.rank}.npz")
+    model = LogRegression(X.shape[1])
+    metrics = train(model, X, y, args.epochs, args.lr, comm)
+
+    if comm.rank == 0:
+      # An open file keeps the exact name; np.savez would append .npz to a path.
+      with open(args.model_output, "wb") as f:
+        np.savez(f, w=model.w.detach().numpy(), b=model.b.detach().numpy())
+
+    if args.metrics_output:
+      workers = comm.gather({"rank": comm.rank, "host": socket.gethostname(), "setup_s": setup_time, **metrics})
+      if comm.rank == 0:
+        with open(args.metrics_output, "w") as f:
+          json.dump({
+            "mode": args.mode,
+            "workers": comm.size,
+            "features": X.shape[1],
+            "samples_per_worker": X.shape[0],
+            "epochs": args.epochs,
+            "per_worker": workers,
+          }, f, indent=2)
+
+
+if __name__ == "__main__":
+  main()
