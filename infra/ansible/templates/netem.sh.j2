@@ -1,0 +1,16 @@
+set -eu
+dev=$(ip -o route get 10.10.0.1 | grep -oP 'dev \K\S+')
+tc qdisc del dev "$dev" root 2>/dev/null || true
+{% if state == 'present' %}
+{% set me = groups['workers'].index(inventory_hostname) % (groups_n | int) %}
+tc qdisc add dev "$dev" root handle 1: htb default 10
+tc class add dev "$dev" parent 1: classid 1:10 htb rate 10gbit
+tc class add dev "$dev" parent 1: classid 1:20 htb rate {{ rate_mbit }}mbit
+# Both ends delay what they send, so each adds half of the round trip.
+tc qdisc add dev "$dev" parent 1:20 handle 20: netem delay {{ (rtt_ms | float) / 2 }}ms limit 100000
+{% for h in groups['workers'] %}
+{% if loop.index0 % (groups_n | int) != me %}
+tc filter add dev "$dev" parent 1: protocol ip prio 1 u32 match ip dst {{ hostvars[h].internal_ip }}/32 flowid 1:20
+{% endif %}
+{% endfor %}
+{% endif %}

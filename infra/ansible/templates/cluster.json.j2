@@ -1,0 +1,5 @@
+[
+{% for h in groups['workers'] %}
+  {"name": "{{ h }}", "ip": "{{ hostvars[h].internal_ip }}", "region": "{{ hostvars[h].region }}"}{{ "" if loop.last else "," }}
+{% endfor %}
+]

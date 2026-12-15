@@ -1,0 +1,27 @@
+# Copies the repo's *.py files and the tools to ~/bml on every worker.
+- name: Sync code
+  hosts: workers
+  gather_facts: false
+  vars:
+    workdir: /home/{{ ansible_user }}/bml
+  tasks:
+    - name: Create the work directory
+      ansible.builtin.file:
+        path: "{{ workdir }}/data"
+        state: directory
+        mode: "0755"
+
+    - name: Copy Python files
+      ansible.builtin.copy:
+        src: "{{ item }}"
+        dest: "{{ workdir }}/"
+        mode: "0644"
+      with_fileglob:
+        - "{{ playbook_dir }}/../../*.py"
+        - "{{ playbook_dir }}/../tools/*.py"
+
+    - name: Write the host list for launch.py
+      ansible.builtin.template:
+        src: cluster.json.j2
+        dest: "{{ workdir }}/cluster.json"
+        mode: "0644"

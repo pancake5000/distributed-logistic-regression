@@ -1,0 +1,7 @@
+.ssh/
+.ansible/
+results/
+terraform/.terraform/
+terraform/*.tfstate*
+terraform/*.tfplan
+ansible/inventory.ini

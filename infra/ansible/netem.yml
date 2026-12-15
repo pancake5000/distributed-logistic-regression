@@ -1,0 +1,30 @@
+# Simulates a topology unrelated to GCP regions ("the effective network topology
+# may be simulated"). Worker i joins group i % groups; traffic between groups
+# is delayed and rate limited, traffic inside a group is untouched.
+#   on:  ansible-playbook netem.yml -e groups_n=2 -e rtt_ms=100 -e rate_mbit=200
+#   off: ansible-playbook netem.yml -e state=absent
+- name: Simulated topology
+  hosts: workers
+  gather_facts: false
+  become: true
+  vars:
+    state: present
+    groups_n: 2
+    rtt_ms: 100
+    rate_mbit: 200
+  tasks:
+    - name: Load the netem module
+      ansible.builtin.shell:
+        cmd: |
+          modprobe sch_netem && exit 0
+          apt-get update -q
+          apt-get install -qy "linux-modules-extra-$(uname -r)"
+          modprobe sch_netem
+      changed_when: false
+      when: state == "present"
+
+    - name: Apply traffic shaping
+      ansible.builtin.shell:
+        cmd: "{{ lookup('template', 'netem.sh.j2') }}"
+        executable: /bin/bash
+      changed_when: true
