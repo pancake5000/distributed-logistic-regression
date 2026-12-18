@@ -67,6 +67,11 @@ def main():
 
     X, y = load_data(f"{args.train_prefix}_{comm.rank}.npz")
     model = LogRegression(X.shape[1])
+
+    prepare_start = time.perf_counter()
+    comm.prepare(X.shape[1] + 1)
+    prepare_time = time.perf_counter() - prepare_start
+
     metrics = train(model, X, y, args.epochs, args.lr, comm)
 
     if comm.rank == 0:
@@ -75,7 +80,13 @@ def main():
         np.savez(f, w=model.w.detach().numpy(), b=model.b.detach().numpy())
 
     if args.metrics_output:
-      workers = comm.gather({"rank": comm.rank, "host": socket.gethostname(), "setup_s": setup_time, **metrics})
+      workers = comm.gather({
+        "rank": comm.rank,
+        "host": socket.gethostname(),
+        "setup_s": setup_time,
+        "prepare_s": prepare_time,
+        **metrics,
+      })
       if comm.rank == 0:
         with open(args.metrics_output, "w") as f:
           json.dump({
@@ -84,6 +95,7 @@ def main():
             "features": X.shape[1],
             "samples_per_worker": X.shape[0],
             "epochs": args.epochs,
+            "strategy": comm.describe(),
             "per_worker": workers,
           }, f, indent=2)
 

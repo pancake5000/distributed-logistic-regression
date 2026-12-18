@@ -12,11 +12,14 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def run_train(tmp_path, workers, epochs=1, lr=1.0, mode="torch", extra=()):
+def free_port():
   with socket.socket() as s:
     s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-  env = {**os.environ, "MASTER_ADDR": "127.0.0.1", "MASTER_PORT": str(port), "OMP_NUM_THREADS": "1"}
+    return str(s.getsockname()[1])
+
+
+def run_train(tmp_path, workers, epochs=1, lr=1.0, mode="torch", extra=()):
+  env = {**os.environ, "MASTER_ADDR": "127.0.0.1", "MASTER_PORT": free_port(), "OMP_NUM_THREADS": "1"}
   return subprocess.run(
     ["mpirun", "--oversubscribe", "-np", str(workers), sys.executable, str(ROOT / "train.py"),
      "--mode", mode, "--epochs", str(epochs), "--lr", str(lr),
@@ -44,12 +47,13 @@ def reference(X, y, epochs, lr):
   return w, b
 
 
-def test_assignment_example(tmp_path):
+@pytest.mark.parametrize("mode", ["torch", "optimized"])
+def test_assignment_example(tmp_path, mode):
   X = np.array([[2, 0], [0, 2], [1, 1], [-1, 1]], dtype=np.float32)
   write_shards(tmp_path, X, np.array([1, 0, 1, 0]), workers=2)
   np.savez(tmp_path / "test.npz", X=X)
 
-  result = run_train(tmp_path, workers=2)
+  result = run_train(tmp_path, workers=2, mode=mode)
   assert result.returncode == 0, result.stderr
   w, b = load_model(tmp_path)
   assert w.tolist() == [0.5, -0.25] and w.dtype == np.float32
@@ -61,14 +65,15 @@ def test_assignment_example(tmp_path):
   assert np.load(tmp_path / "predictions.npy").tolist() == [1, 0, 1, 0]
 
 
+@pytest.mark.parametrize("mode", ["torch", "optimized"])
 @pytest.mark.parametrize("workers", [1, 3, 4])
-def test_same_model_for_any_number_of_workers(tmp_path, workers):
+def test_same_model_for_any_number_of_workers(tmp_path, workers, mode):
   rng = np.random.default_rng(0)
   X = rng.standard_normal((240, 7), dtype=np.float32)
   y = (X @ rng.standard_normal(7) + 0.5 > 0).astype(np.int64)
   write_shards(tmp_path, X, y, workers)
 
-  result = run_train(tmp_path, workers, epochs=50, lr=0.5)
+  result = run_train(tmp_path, workers, epochs=50, lr=0.5, mode=mode)
   assert result.returncode == 0, result.stderr
   w, b = load_model(tmp_path)
   w_ref, b_ref = reference(X, y, epochs=50, lr=0.5)
@@ -102,9 +107,3 @@ def test_one_failing_worker_stops_the_run(tmp_path):
   result = run_train(tmp_path, workers=2)  # train_1.npz is missing
   assert result.returncode != 0
   assert "train_1.npz" in result.stderr
-
-
-def test_optimized_mode_is_rejected_for_now(tmp_path):
-  result = run_train(tmp_path, workers=2, mode="optimized")
-  assert result.returncode != 0
-  assert "not implemented" in result.stderr

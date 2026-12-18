@@ -27,3 +27,19 @@ _Avoid_: Gloo optimization, default mode
 **Optimized mode**:
 Our own gradient synchronization, based on a topology discovered by measurement.
 _Avoid_: Custom mode, topology mode
+
+**Discovery**:
+Measuring, once, before training starts, the latency between every pair of workers and the transfer time of every link: each pair of nearby workers, and one pair for each two distant groups. It uses measurements only, never region names.
+_Avoid_: Probing, benchmarking
+
+**Group**:
+Workers that discovery found to be close to each other. It may or may not match a GCP region.
+_Avoid_: Cluster, region
+
+**Leader**:
+The one worker of a group that exchanges full gradients with other groups.
+_Avoid_: Root, master, coordinator
+
+**Plan**:
+Who sends full gradients to whom, and in which order, during one gradient synchronization. It is fixed for the whole run.
+_Avoid_: Topology, schedule
